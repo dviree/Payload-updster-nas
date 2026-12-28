@@ -26,7 +26,8 @@ Ctrl+C avslutar loggvisningen. Kör `docker compose down` i samma mapp för att 
 - NAS:en laddar ned VIREE_VI.elf från GitHub Releases till RAM och kontrollerar ELF-signatur och SHA-256 mot katalogen. Ingen lokal ELF-fil skapas. PS5:ans egen katalog behöver inte hinna ikapp.
 - Uppdateraren använder /list_payloads för att hitta rätt installation. Den överför filen och meta.json via FTP, läser tillbaka tillfälliga filer, byter namn på dem och verifierar innehållet samt versionen. Befintlig ELF måste stämma med den gamla eller nya kontrollsumman. FTP-servern måste stödja namnbyte över befintlig fil.
 - Filbytena sker separat. Vid avbrott mellan dem kan versionen tillfälligt vara fel. Nästa försök med samma utgåva kan slutföra bytet. Undvik samtidiga manuella installationer. Vid anslutningsfel kan tillfälliga .part-filer ligga kvar på PS5.
-- Ingen process stoppas eller startas. En redan körande kopia kan fortsätta tills nästa laddning. Tjänsten ändrar inga inställningar för autostart eller VIREE VI.
+- Efter installation och vid ordinarie kontroller läser NAS:en VIREE VI:s webbstatus på port 4206. Om en äldre version körs och GTA VI rapporteras stängt två gånger med sex sekunders mellanrum, startar Payload Manager den verifierade installationen. Den nya processen tar över via VIREE VI:s inbyggda lås. Loggen visar "Verified active" när webbstatus bekräftar versionen. Vänta med att öppna spelet under bytet.
+- Om webbstatus saknas eller VIREE VI är avstängd startas ingen ny process. Ett obekräftat startförsök upprepas tidigast efter tre minuter. Inställningar för autostart ändras inte.
 - Om konsolen är offline görs nya försök automatiskt. Loggen visar statusändringar. Tider anges i UTC.
 - Testa lokalt med `python3 -m unittest -v`. Testerna simulerar konsolen och GitHub.
 

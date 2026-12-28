@@ -1,10 +1,10 @@
 # VIREE VI på NAS
 
-Docker-tjänsten följer [dviree/VIREE-VI](https://github.com/dviree/VIREE-VI) via main/repo.json. Den kontrollerar var 15:e sekund efter varje försök. GitHub och Payload Managers cache kan fördröja uppdateringen. En release som saknas i katalogen installeras först när katalogen uppdaterats.
+Docker-tjänsten följer [dviree/VIREE-VI](https://github.com/dviree/VIREE-VI) via main/repo.json. Den kontrollerar var 15:e sekund efter varje försök. GitHubs cache kan fördröja uppdateringen. En release som saknas i katalogen installeras först när katalogen uppdaterats.
 
 ## Installation
 
-Installera VIREE VI en gång via Payload Manager från https://raw.githubusercontent.com/dviree/VIREE-VI/main/repo.json och kontrollera att NAS:en når Payload Manager på port 8084. Använd endast i ett betrott lokalt nätverk. Tjänsten använder HTTP lokalt och behöver inga inkommande portar.
+Installera VIREE VI en gång via Payload Manager från https://raw.githubusercontent.com/dviree/VIREE-VI/main/repo.json och kontrollera att NAS:en når Payload Manager på port 8084 och PS5:ans FTP-server på port 2121 med anonym inloggning. FTP skickar data i klartext. Använd endast i ett betrott lokalt nätverk. Tjänsten använder HTTP lokalt och behöver inga inkommande portar.
 
 Kör via SSH på NAS:en med Docker Compose och Git. Byt IP till konsolens adress.
 
@@ -23,7 +23,9 @@ Ctrl+C avslutar loggvisningen. Kör `docker compose down` i samma mapp för att 
 ## Beteende
 
 - Enbart stabila versioner med tre siffror eller tal, t.ex. v2.0.56. Kräver exakt en matchande installation från dviree. Lokala ELF-filer hoppas över.
-- Vid en nyare version uppdateras katalogen. URL, version och SHA-256 måste stämma med GitHub. Payload Manager laddar ned och verifierar filen. Tjänsten läser därefter tillbaka installerad version.
+- NAS:en laddar ned VIREE_VI.elf från GitHub Releases till RAM och kontrollerar ELF-signatur och SHA-256 mot katalogen. Ingen lokal ELF-fil skapas. PS5:ans egen katalog behöver inte hinna ikapp.
+- Uppdateraren använder /list_payloads för att hitta rätt installation. Den överför filen och meta.json via FTP, läser tillbaka tillfälliga filer, byter namn på dem och verifierar innehållet samt versionen. Befintlig ELF måste stämma med den gamla eller nya kontrollsumman. FTP-servern måste stödja namnbyte över befintlig fil.
+- Filbytena sker separat. Vid avbrott mellan dem kan versionen tillfälligt vara fel. Nästa försök med samma utgåva kan slutföra bytet. Undvik samtidiga manuella installationer. Vid anslutningsfel kan tillfälliga .part-filer ligga kvar på PS5.
 - Ingen process stoppas eller startas. En redan körande kopia kan fortsätta tills nästa laddning. Tjänsten ändrar inga inställningar för autostart eller VIREE VI.
 - Om konsolen är offline görs nya försök automatiskt. Loggen visar statusändringar. Tider anges i UTC.
 - Testa lokalt med `python3 -m unittest -v`. Testerna simulerar konsolen och GitHub.
@@ -34,4 +36,4 @@ Workflow-filen notify-nas.yml i dviree/VIREE-VI skickar ordet `check` till den p
 
 Testa med Actions → Notify NAS updater → Run workflow i VIREE-VI. Följ loggen efter "Release signal received". GitHub Actions kan köa körningar och händelser från GITHUB_TOKEN kan utebli. Den ordinarie kontrollen fortsätter även utan signal.
 
-Efter ett lyckat Build XML på main skickas också en signal. NAS:en kontrollerar även GitHubs Contents API vid start och därefter med minst 90 sekunders mellanrum. Payload Managers katalog måste matcha före installation.
+Efter ett lyckat Build XML på main skickas också en signal. NAS:en kontrollerar även GitHubs Contents API vid start och därefter med minst 90 sekunders mellanrum.

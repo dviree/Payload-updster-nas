@@ -33,3 +33,5 @@ Ctrl+C avslutar loggvisningen. Kör `docker compose down` i samma mapp för att 
 Workflow-filen notify-nas.yml i dviree/VIREE-VI skickar ordet `check` till den publika kanalen `dviree-viree-vi-catalog` på ntfy.sh vid publicerad release och när repo.json ändras på main. NAS:en lyssnar via utgående HTTPS. Ingen inkommande port krävs. Vem som helst kan skicka en signal, men den kan bara tidigarelägga en vanlig kontroll. Ingen URL, version eller kod tas från signalen. Kontroller startar med minst fem sekunders mellanrum.
 
 Testa med Actions → Notify NAS updater → Run workflow i VIREE-VI. Följ loggen efter "Release signal received". GitHub Actions kan köa körningar och händelser från GITHUB_TOKEN kan utebli. Den ordinarie kontrollen fortsätter även utan signal.
+
+Efter ett lyckat Build XML på main skickas också en signal. NAS:en kontrollerar även GitHubs Contents API vid start och därefter med minst 90 sekunders mellanrum. Payload Managers katalog måste matcha före installation.

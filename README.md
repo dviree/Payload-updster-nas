@@ -25,3 +25,9 @@ Ctrl+C avslutar loggvisningen. Kör `docker compose down` i samma mapp för att 
 - Ingen process stoppas eller startas. En redan körande kopia kan fortsätta tills nästa laddning. Tjänsten ändrar inga inställningar för autostart eller VIREE VI.
 - Om konsolen är offline görs nya försök automatiskt. Loggen visar statusändringar. Tider anges i UTC.
 - Testa lokalt med `python3 -m unittest -v`. Testerna simulerar konsolen och GitHub.
+
+## Webhook via GitHub Actions och ntfy
+
+Workflow-filen notify-nas.yml i dviree/VIREE-VI skickar ordet `check` till den publika kanalen `dviree-viree-vi-catalog` på ntfy.sh vid publicerad release och när repo.json ändras på main. NAS:en lyssnar via utgående HTTPS. Ingen inkommande port krävs. Vem som helst kan skicka en signal, men den kan bara tidigarelägga en vanlig kontroll. Ingen URL, version eller kod tas från signalen. Kontroller startar med minst fem sekunders mellanrum.
+
+Testa med Actions → Notify NAS updater → Run workflow i VIREE-VI. Följ loggen efter "Release signal received". GitHub Actions kan köa körningar och händelser från GITHUB_TOKEN kan utebli. Den ordinarie kontrollen fortsätter även utan signal.

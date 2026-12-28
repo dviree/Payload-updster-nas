@@ -6,7 +6,10 @@ import os
 import re
 import time
 import threading
-from urllib.parse import urlencode
+import ftplib
+import hashlib
+import io
+import secrets
 from urllib.request import Request, urlopen
 
 BASE = "https://github.com/dviree/VIREE-VI"
@@ -42,10 +45,15 @@ def entry(repo):
     return one((p for p in repo["payloads"] if p.get("id") == ID), ID)
 
 
-def installed():
+def installed_item():
     rows = fetch(MANAGER + "/list_payloads")["items"]
     item = one((p for p in rows if p.get("id") == ID and
                 p.get("source_url") in SOURCES), "Installed VIREE VI from dviree")
+    return item
+
+
+def installed():
+    item = installed_item()
     return item["source_url"], version(item["version"])
 
 
@@ -88,28 +96,117 @@ def validate(target):
     return wanted
 
 
+ELF = "VIREE_VI.elf"
+META = "meta.json"
+LIMIT = 32 * 1024 * 1024
+
+
+def digest(blob):
+    return hashlib.sha256(blob).hexdigest()
+
+
+def download(target):
+    validate(target)
+    with urlopen(target["url"], timeout=45) as response:
+        if not response.geturl().startswith("https://"):
+            raise ValueError("Insecure redirect")
+        data = response.read(LIMIT + 1)
+    if len(data) > LIMIT or not data.startswith(b"\x7fELF") or digest(data) != target["checksum"].lower():
+        raise ValueError("Unexpected ELF or SHA-256")
+    return data
+
+
+def read_remote(ftp, name):
+    buf = io.BytesIO()
+
+    def write(block):
+        if buf.tell() + len(block) > LIMIT:
+            raise ValueError("Oversized file")
+        buf.write(block)
+
+    ftp.retrbinary("RETR " + name, write, 65536)
+    return buf.getvalue()
+
+
+def transfer(ftp, item, target, data):
+    slot = item["slot"]
+    if (not re.fullmatch(r"repo/viree-vi@[a-fA-F0-9]{8}", slot)
+            or item["path"] != "/data/pldmgr/payloads/" + slot + "/" + ELF):
+        raise ValueError("Unexpected Payload Manager slot: " + slot)
+    ftp.cwd(item["path"].rsplit("/", 1)[0])
+    original = read_remote(ftp, META)
+    meta = json.loads(original)
+    if (meta["kind"] != "repo" or meta["id"] != ID or meta["filename"] != ELF
+            or meta["source_url"] != item["source_url"] or meta["source_url"] not in SOURCES
+            or version(meta["version"]) != version(item["version"])
+            or version(meta["version"]) >= validate(target)):
+        raise ValueError("Slot changed or metadata mismatch")
+    old = read_remote(ftp, ELF)
+    # A connection loss between the two renames may leave only metadata pending.
+    if old != data and digest(old) != meta["checksum"].lower():
+        raise ValueError("Existing ELF checksum differs from metadata")
+    for key in ("version", "checksum", "url", "last_update", "details_url",
+                "description", "author", "category", "source", "name"):
+        if key in target:
+            meta[key] = target[key]
+    meta["installed_at"] = time.strftime("%Y-%m-%dT%H:%M:%S+0000", time.gmtime())
+    new_meta = (json.dumps(meta, ensure_ascii=False, indent=2) + "\n").encode()
+    staged = set()
+
+    def stage(name, content):
+        tmp = ".nas-" + secrets.token_hex(8) + ".part"
+        staged.add(tmp)
+        ftp.storbinary("STOR " + tmp, io.BytesIO(content), 65536)
+        if read_remote(ftp, tmp) != content:
+            raise ValueError("FTP verification failed for " + name)
+        return tmp
+
+    try:
+        binary = stage(ELF, data) if old != data else None
+        record = stage(META, new_meta)
+        if read_remote(ftp, META) != original or read_remote(ftp, ELF) != old:
+            raise RuntimeError("PS5 changed during transfer")
+        if binary:
+            ftp.rename(binary, ELF)
+            staged.remove(binary)
+        try:
+            if read_remote(ftp, ELF) != data or read_remote(ftp, META) != original:
+                raise RuntimeError("PS5 changed before metadata update")
+            ftp.rename(record, META)
+            staged.remove(record)
+        except Exception:
+            if binary and read_remote(ftp, META) == original and read_remote(ftp, ELF) == data:
+                backup = stage(ELF, old)
+                ftp.rename(backup, ELF)
+                staged.remove(backup)
+            raise
+        if read_remote(ftp, META) != new_meta or read_remote(ftp, ELF) != data:
+            raise RuntimeError("Final verification failed")
+    finally:
+        for tmp in staged:
+            try:
+                ftp.delete(tmp)
+            except ftplib.all_errors:
+                logging.warning("Could not clean PS5 staging file %s", tmp)
+
+
 def sync():
     target = catalog()
     wanted = validate(target)
+    item = installed_item()
+    if version(item["version"]) >= wanted:
+        return f"Up to date (installed {item['version']})"
     tag = target["version"]
-    source, current = installed()
-    if current >= wanted:
-        return f"Up to date (catalog {tag})"
-    manager_catalog = fetch(MANAGER + "/repository_refresh", True)
-    repo = one((s for s in manager_catalog["sources"] if s["url"] == source), "Source")
-    if repo.get("error") or any(entry(repo)[k] != target[k]
-                               for k in ("version", "checksum", "url")):
-        return f"Waiting for Payload Manager catalog {tag} (PS5 catalog {entry(repo).get('version')})"
-    # The built-in updater may have completed while the catalog was loading.
-    before, now = installed()
-    if before != source or now >= wanted:
-        return "Installation changed, rechecking"
-    logging.info("Installing %s", tag)
-    query = urlencode({"id": ID, "source_url": source})
-    reply = fetch(MANAGER + "/repository_install?" + query, True)
-    if installed() != (source, wanted):
-        raise RuntimeError(f"Install unconfirmed: {str(reply)[:200]}")
-    return f"Verified installed {tag}"
+    with ftplib.FTP() as ftp:
+        ftp.connect(os.environ["PS5_HOST"], 2121, timeout=20)
+        ftp.login()
+        logging.info("Downloading %s from GitHub Releases to RAM", tag)
+        data = download(target)
+        logging.info("SHA-256 OK, transferring %s to PS5", tag)
+        transfer(ftp, item, target, data)
+    if installed() != (item["source_url"], wanted):
+        raise RuntimeError("FTP verified, awaiting Payload Manager confirmation")
+    return f"Verified installed {tag} via FTP"
 
 
 TOPIC = "dviree-viree-vi-catalog"

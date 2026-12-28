@@ -1,6 +1,7 @@
 services:
   updater:
     image: python:3.13-alpine
+    network_mode: bridge
     restart: unless-stopped
     user: "65534:65534"
     read_only: true

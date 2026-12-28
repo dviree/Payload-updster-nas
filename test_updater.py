@@ -8,6 +8,8 @@ import updater as u
 
 class TestSync(unittest.TestCase):
     def setUp(self):
+        u._latest = None
+        u._next_api = float("inf")
         self.payload = dict(id=u.ID, version="v2.0.10", checksum="a"*64,
                             filename="VIREE_VI.elf",
                             url=u.BASE + "/releases/download/v2.0.10/VIREE_VI.elf")
@@ -71,3 +73,13 @@ class TestSignal(unittest.TestCase):
                                       ("message", u.TOPIC, "install")]:
             u.listen([u.json.dumps(dict(event=event, topic=topic, message=message))], wake)
         self.assertFalse(wake.is_set())
+
+    def test_api_ahead_of_raw(self):
+        def data(tag):
+            return {"payloads": [dict(id=u.ID, version=tag, checksum="b"*64,
+                filename="VIREE_VI.elf", url=f"{u.BASE}/releases/download/{tag}/VIREE_VI.elf")]}
+        api = {"content": u.base64.b64encode(u.json.dumps(data("v2.0.58")).encode())}
+        with patch.object(u, "_latest", None), patch.object(u, "_next_api", 0), patch.object(
+                u, "fetch", side_effect=[data("v2.0.57"), api, data("v2.0.57")]):
+            self.assertEqual(u.catalog()["version"], "v2.0.58")
+            self.assertEqual(u.catalog()["version"], "v2.0.58")

@@ -1,4 +1,4 @@
-"""Synchronize one installed VIREE VI repository slot. Never launch processes."""
+"""Synchronize one installed VIREE VI repository slot. Replace an older running copy only when GTA VI is closed."""
 import base64
 import json
 import logging
@@ -209,6 +209,68 @@ def sync():
     return f"Verified installed {tag} via FTP"
 
 
+STATUS = "http://" + os.environ["PS5_HOST"] + ":4206/api/status"
+_retry_at = 0
+
+
+def live():
+    state = fetch(STATUS)
+    if type(state.get("game")) is not int or state["game"] not in (0, 1):
+        raise ValueError("Missing or invalid game state")
+    return version(state["version"]), state["game"]
+
+
+def activate(target):
+    """Only replace a responding, older copy. Never start a stopped payload."""
+    global _retry_at
+    wanted = validate(target)
+    tag = target["version"]
+    current, game = live()
+    if current >= wanted:
+        return "Active v" + ".".join(map(str, current))
+    if game:
+        return f"Installed {tag}, waiting for GTA VI to close"
+    if time.monotonic() < _retry_at:
+        return f"Waiting for active {tag}"
+    # Allow the ELF's own update check at game exit to finish first.
+    time.sleep(6)
+    item = installed_item()
+    slot = item.get("slot", "")
+    if (version(item["version"]) != wanted or item.get("checksum", "").lower() != target["checksum"].lower()
+            or not re.fullmatch(r"repo/viree-vi@[a-fA-F0-9]{8}", slot)
+            or item.get("path") != "/data/pldmgr/payloads/" + slot + "/" + ELF):
+        return "Launch deferred: installed slot or checksum differs from catalog"
+    if live() != (current, 0):
+        return "Launch deferred: game or version changed"
+    _retry_at = time.monotonic() + 180
+    logging.info("Launching %s through Payload Manager", tag)
+    req = Request(MANAGER + "/loadpayload:" + slot, data=b"",
+                  headers={"X-PLDMGR-Request": "1"})
+    with urlopen(req, timeout=15) as response:
+        response.read(1024)
+    for _ in range(10):
+        time.sleep(1)
+        try:
+            active, game = live()
+        except (OSError, ValueError):
+            continue
+        if active == wanted:
+            return f"Verified active {tag}"
+        if game or active > wanted:
+            break
+    return f"Launch sent, active {tag} not confirmed"
+
+
+def cycle():
+    result = sync()
+    if result.startswith("Verified installed"):
+        logging.info(result)
+    try:
+        return activate(_latest)
+    except Exception as exc:
+        return f"{result}. Activation unconfirmed: {exc}"
+
+
 TOPIC = "dviree-viree-vi-catalog"
 
 
@@ -242,7 +304,7 @@ if __name__ == "__main__":
     while True:
         started = time.monotonic()
         try:
-            status = sync()
+            status = cycle()
         except Exception as exc:
             status = f"Retrying: {exc}"
         if status != previous:

@@ -12,9 +12,11 @@ Kör via SSH på NAS:en med Docker Compose och Git. Byt IP till konsolens adress
 git clone https://github.com/dviree/Payload-updster-nas.git
 cd Payload-updster-nas
 echo 'PS5_HOST=192.168.1.100' > .env
-docker compose up -d
+docker compose up -d --build
 docker compose logs -f --tail 20
 ```
+
+Efter `git pull --ff-only` kör du `docker compose up -d --build` igen. Skriptet kopieras in i avbilden så att containern inte behöver läsa filer från NAS:ens delade mapp.
 
 Ctrl+C avslutar loggvisningen. Kör `docker compose down` i samma mapp för att stoppa tjänsten.
 

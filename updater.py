@@ -1,4 +1,4 @@
-"""Synchronize one installed VIREE VI repository slot. Replace an older running copy only when GTA VI is closed."""
+"""Install VIREE VI only while idle. Never launch or stop a PS5 process."""
 import base64
 import json
 import logging
@@ -166,6 +166,7 @@ def transfer(ftp, item, target, data):
         record = stage(META, new_meta)
         if read_remote(ftp, META) != original or read_remote(ftp, ELF) != old:
             raise RuntimeError("PS5 changed during transfer")
+        idle_guard()
         if binary:
             ftp.rename(binary, ELF)
             staged.remove(binary)
@@ -196,6 +197,7 @@ def sync():
     item = installed_item()
     if version(item["version"]) >= wanted:
         return f"Up to date (installed {item['version']})"
+    idle_guard()
     tag = target["version"]
     with ftplib.FTP() as ftp:
         ftp.connect(os.environ["PS5_HOST"], 2121, timeout=20)
@@ -210,7 +212,7 @@ def sync():
 
 
 STATUS = "http://" + os.environ["PS5_HOST"] + ":4206/api/status"
-_retry_at = 0
+
 
 
 def live():
@@ -220,55 +222,51 @@ def live():
     return version(state["version"]), state["game"]
 
 
-def activate(target):
-    """Only replace a responding, older copy. Never start a stopped payload."""
-    global _retry_at
-    wanted = validate(target)
-    tag = target["version"]
-    current, game = live()
-    if current >= wanted:
-        return "Active v" + ".".join(map(str, current))
+CONFIG = STATUS.rsplit("/", 1)[0] + "/config"
+
+
+def config_flag():
+    with urlopen(CONFIG, timeout=5) as response:
+        raw = response.read(32768)
+    flags = re.findall(rb"^auto_update=([01])\r?$", raw, re.M)
+    if len(raw) >= 32767 or len(flags) != 1:
+        raise ValueError("Unexpected config, leaving it untouched")
+    return flags[0] == b"1"
+
+
+def prepare():
+    active, game = live()
     if game:
-        return f"Installed {tag}, waiting for GTA VI to close"
-    if time.monotonic() < _retry_at:
-        return f"Waiting for active {tag}"
-    # Allow the ELF's own update check at game exit to finish first.
-    time.sleep(6)
-    item = installed_item()
-    slot = item.get("slot", "")
-    if (version(item["version"]) != wanted or item.get("checksum", "").lower() != target["checksum"].lower()
-            or not re.fullmatch(r"repo/viree-vi@[a-fA-F0-9]{8}", slot)
-            or item.get("path") != "/data/pldmgr/payloads/" + slot + "/" + ELF):
-        return "Launch deferred: installed slot or checksum differs from catalog"
-    if live() != (current, 0):
-        return "Launch deferred: game or version changed"
-    _retry_at = time.monotonic() + 180
-    logging.info("Launching %s through Payload Manager", tag)
-    req = Request(MANAGER + "/loadpayload:" + slot, data=b"",
-                  headers={"X-PLDMGR-Request": "1"})
-    with urlopen(req, timeout=15) as response:
-        response.read(1024)
-    for _ in range(10):
-        time.sleep(1)
-        try:
-            active, game = live()
-        except (OSError, ValueError):
-            continue
-        if active == wanted:
-            return f"Verified active {tag}"
-        if game or active > wanted:
-            break
-    return f"Launch sent, active {tag} not confirmed"
+        return "Waiting for GTA VI to close before setup or installation"
+    if config_flag():
+        if live() != (active, 0):
+            return "Status changed, deferring setup"
+        req = Request(CONFIG, data=b"auto_update=0\n", headers={"Content-Type": "text/plain"})
+        with urlopen(req, timeout=5) as response:
+            response.read(512)
+        if config_flag():
+            raise RuntimeError("Could not verify auto_update=0")
+        return "Saved and verified auto_update=0. Waiting for config reload"
+    return None
+
+
+def idle_guard():
+    if live()[1] or config_flag():
+        raise RuntimeError("Installation deferred: game running or self-update enabled")
 
 
 def cycle():
+    waiting = prepare()
+    if waiting:
+        return waiting
     result = sync()
     if result.startswith("Verified installed"):
         logging.info(result)
-    try:
-        return activate(_latest)
-    except Exception as exc:
-        return f"{result}. Activation unconfirmed: {exc}"
+    current, game = live()
+    label = "v" + ".".join(map(str, current))
+    if current < validate(_latest):
+        return f"{result}. Active {label}. New version on next normal launch"
+    return f"{result}. Active {label}"
 
 
 TOPIC = "dviree-viree-vi-catalog"

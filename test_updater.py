@@ -118,3 +118,47 @@ class TestSignal(unittest.TestCase):
                 u, "fetch", side_effect=[data("v2.0.57"), api, data("v2.0.57")]):
             self.assertEqual(u.catalog()["version"], "v2.0.58")
             self.assertEqual(u.catalog()["version"], "v2.0.58")
+
+
+@patch.object(u.time, "sleep")
+@patch.object(u, "urlopen")
+@patch.object(u, "installed_item")
+@patch.object(u, "live")
+class TestActivation(unittest.TestCase):
+    def setUp(self):
+        u._retry_at = 0
+        self.old = ((2, 0, 64), 0)
+        self.new = ((2, 0, 65), 0)
+        self.target = dict(version="v2.0.65", filename=u.ELF, checksum="a"*64,
+                           url=u.BASE + "/releases/download/v2.0.65/" + u.ELF)
+        slot = "repo/viree-vi@1234abcd"
+        self.item = dict(self.target, slot=slot, path="/data/pldmgr/payloads/"+slot+"/"+u.ELF)
+
+    def test_idle(self, live, item, post, sleep):
+        item.return_value = self.item
+        live.side_effect = [self.old, self.old, OSError(), self.new]
+        self.assertIn("Verified active", u.activate(self.target))
+        self.assertEqual(post.call_args.args[0].full_url, u.MANAGER+"/loadpayload:"+self.item["slot"])
+        self.assertEqual(post.call_args.args[0].get_method(), "POST")
+        post.assert_called_once()
+
+    def test_no_launch(self, live, item, post, sleep):
+        item.return_value = self.item
+        busy = (self.old[0], 1)
+        for readings in [[busy], [self.new], [self.old, busy], [self.old, self.new]]:
+            live.side_effect = readings
+            u.activate(self.target)
+        post.assert_not_called()
+
+    def test_checksum(self, live, item, post, sleep):
+        live.return_value = self.old
+        item.return_value = dict(self.item, checksum="b"*64)
+        u.activate(self.target)
+        post.assert_not_called()
+
+    def test_throttle(self, live, item, post, sleep):
+        live.return_value = self.old
+        item.return_value = self.item
+        u.activate(self.target)
+        u.activate(self.target)
+        post.assert_called_once()

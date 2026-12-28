@@ -55,3 +55,19 @@ class TestSync(unittest.TestCase):
         self.payload["checksum"] = ""
         self.assertRaises(ValueError, u.sync)
         self.assertFalse(self.calls)
+
+
+class TestSignal(unittest.TestCase):
+    def test_wakes(self):
+        wake = u.threading.Event()
+        msg = dict(event="message", topic=u.TOPIC, message="check")
+        u.listen([u.json.dumps(msg)], wake)
+        self.assertTrue(wake.is_set())
+
+    def test_ignores_other_messages(self):
+        wake = u.threading.Event()
+        for event, topic, message in [("open", u.TOPIC, "check"),
+                                      ("message", "unrelated", "check"),
+                                      ("message", u.TOPIC, "install")]:
+            u.listen([u.json.dumps(dict(event=event, topic=topic, message=message))], wake)
+        self.assertFalse(wake.is_set())

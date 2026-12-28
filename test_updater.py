@@ -8,55 +8,90 @@ import updater as u
 
 class TestSync(unittest.TestCase):
     def setUp(self):
-        u._latest = None
-        u._next_api = float("inf")
-        self.payload = dict(id=u.ID, version="v2.0.10", checksum="a"*64,
-                            filename="VIREE_VI.elf",
-                            url=u.BASE + "/releases/download/v2.0.10/VIREE_VI.elf")
-        self.repo = dict(url=u.SOURCE, payloads=[self.payload])
-        self.item = dict(id=u.ID, version="v2.0.9", source_url=u.SOURCE)
-        self.calls = []
-        mock = patch.object(u, "fetch", side_effect=self.request)
-        mock.start()
-        self.addCleanup(mock.stop)
+        self.data = b"\x7fELFtest"
+        self.payload = dict(id=u.ID, version="v2.0.10", checksum=u.digest(self.data),
+                            filename=u.ELF, url=u.BASE + "/releases/download/v2.0.10/" + u.ELF)
+        slot = "repo/viree-vi@1234abcd"
+        self.item = dict(id=u.ID, version="v2.0.9", source_url=u.SOURCE, kind="repo",
+                         filename=u.ELF, slot=slot, checksum=u.digest(b"old"),
+                         path="/data/pldmgr/payloads/" + slot + "/" + u.ELF)
+        self.files = {u.ELF: b"old", u.META: u.json.dumps(self.item).encode()}
+        self.original = self.files.copy()
+        for key, value in [("_next_api",float("inf")), ("_latest",None)]:
+            p = patch.object(u, key, value)
+            p.start()
+            self.addCleanup(p.stop)
+        p = patch.object(u, "fetch", side_effect=self.request)
+        p.start()
+        self.addCleanup(p.stop)
+        p = patch.object(u.ftplib, "FTP")
+        self.ftp = p.start().return_value.__enter__.return_value
+        self.addCleanup(p.stop)
+        self.ftp.retrbinary.side_effect = lambda cmd, write, size: write(self.files[cmd[5:]])
+        self.ftp.storbinary.side_effect = lambda cmd, f, size: self.files.update({cmd[5:]: f.read()})
+        self.ftp.rename.side_effect = self.rename
+        self.ftp.delete.side_effect = self.files.pop
+        p = patch.object(u, "urlopen")
+        self.response = p.start().return_value.__enter__.return_value
+        self.addCleanup(p.stop)
+        self.response.read.return_value = self.data
+        self.response.geturl.return_value = self.payload["url"]
 
-    def request(self, url, post=False):
+    def request(self, url):
         if url.startswith(u.SOURCE + "?"):
-            return self.repo
-        if not post:
-            self.assertEqual(url, u.MANAGER + "/list_payloads")
-            return dict(items=[self.item])
-        self.calls.append(url)
-        if url.endswith("/repository_refresh"):
-            return dict(sources=[self.repo])
-        self.assertIn("/repository_install?id=viree-vi&source_url=", url)
-        self.item["version"] = self.payload["version"]
-        return {"success": True}
+            return dict(payloads=[self.payload])
+        self.assertEqual(url, u.MANAGER + "/list_payloads")
+        return dict(items=[u.json.loads(self.files[u.META])])
+
+    def rename(self, src, dest):
+        self.files[dest] = self.files.pop(src)
 
     def test_once(self):
         self.assertIn("Verified", u.sync())
-        u.sync()
-        self.assertEqual(len(self.calls), 2)
+        self.assertIn("Up to date", u.sync())
+        self.assertEqual(self.files[u.ELF], self.data)
+        self.assertEqual(len(self.files), 2)
+        self.assertEqual(self.ftp.rename.call_count, 2)
+        self.response.read.assert_called_once()
 
     def test_newer(self):
-        self.item["version"] = "v2.0.11"
+        self.files[u.META] = u.json.dumps(dict(self.item, version="v2.0.11")).encode()
         u.sync()
-        self.assertFalse(self.calls)
+        self.ftp.connect.assert_not_called()
 
     def test_wrong_source(self):
-        self.item["source_url"] = "https://example.org/repo.json"
+        self.files[u.META] = u.json.dumps(dict(self.item, source_url="wrong")).encode()
         self.assertRaises(ValueError, u.sync)
-        self.assertFalse(self.calls)
+        self.ftp.connect.assert_not_called()
 
-    def test_stale_catalog(self):
-        self.repo["error"] = True
-        self.assertIn("Waiting", u.sync())
-        self.assertEqual(len(self.calls), 1)
+    def test_wrong_path(self):
+        self.files[u.META] = u.json.dumps(dict(self.item, path="/other")).encode()
+        self.assertRaises(ValueError, u.sync)
+        self.ftp.storbinary.assert_not_called()
+
+    def test_rollback(self):
+        def fail(src, dest):
+            if dest == u.META:
+                raise u.ftplib.error_perm("550 denied")
+            self.rename(src, dest)
+        self.ftp.rename.side_effect = fail
+        self.assertRaises(u.ftplib.error_perm, u.sync)
+        self.assertEqual(self.files, self.original)
+
+    def test_recover(self):
+        self.files[u.ELF] = self.data
+        self.assertIn("Verified", u.sync())
+        self.assertEqual(self.ftp.rename.call_count, 1)
 
     def test_bad_checksum(self):
-        self.payload["checksum"] = ""
+        self.payload["checksum"] = "a"*64
         self.assertRaises(ValueError, u.sync)
-        self.assertFalse(self.calls)
+        self.ftp.storbinary.assert_not_called()
+
+    def test_corrupt_upload(self):
+        self.ftp.storbinary.side_effect = lambda cmd, f, size: self.files.update({cmd[5:]: b"bad"})
+        self.assertRaises(ValueError, u.sync)
+        self.assertEqual(self.files, self.original)
 
 
 class TestSignal(unittest.TestCase):

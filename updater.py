@@ -4,6 +4,7 @@ import logging
 import os
 import re
 import time
+import threading
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
@@ -75,10 +76,38 @@ def sync():
     return f"Verified installed {tag}"
 
 
+TOPIC = "dviree-viree-vi-catalog"
+
+
+def listen(stream, wake):
+    for line in stream:
+        msg = json.loads(line)
+        if (msg.get("event") == "message" and msg.get("topic") == TOPIC
+                and msg.get("message") == "check"):
+            wake.set()
+
+
+def notifications(wake):
+    delay = 2
+    while True:
+        try:
+            with urlopen(f"https://ntfy.sh/{TOPIC}/json", timeout=100) as stream:
+                logging.info("Connected to NAS notification channel")
+                delay = 2
+                listen(stream, wake)
+        except Exception as exc:
+            logging.warning("Notification channel offline, polling continues: %s", exc)
+        time.sleep(delay)
+        delay = min(delay * 2, 120)
+
+
 if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
+    wake = threading.Event()
+    threading.Thread(target=notifications, args=(wake,), daemon=True).start()
     previous = None
     while True:
+        started = time.monotonic()
         try:
             status = sync()
         except Exception as exc:
@@ -86,4 +115,8 @@ if __name__ == "__main__":
         if status != previous:
             logging.info(status)
             previous = status
-        time.sleep(15)
+        # Coalesce public hints and bound the rate during bursts.
+        if wake.wait(15):
+            time.sleep(max(0, 5 - (time.monotonic() - started)))
+            wake.clear()
+            logging.info("Release signal received, checking GitHub")

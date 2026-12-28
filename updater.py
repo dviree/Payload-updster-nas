@@ -1,4 +1,5 @@
 """Synchronize one installed VIREE VI repository slot. Never launch processes."""
+import base64
 import json
 import logging
 import os
@@ -48,22 +49,57 @@ def installed():
     return item["source_url"], version(item["version"])
 
 
-def sync():
-    target = entry(fetch(SOURCE + "?t=" + str(int(time.time()))))
+API = "https://api.github.com/repos/dviree/VIREE-VI/contents/repo.json?ref=main"
+_next_api = 0
+_latest = None
+
+
+def catalog():
+    global _next_api, _latest
+    now = time.monotonic()
+    sources = [SOURCE + "?t=" + str(int(time.time()))]
+    if now >= _next_api:
+        _next_api = now + 90
+        sources.append(API)
+    for url in sources:
+        try:
+            data = fetch(url)
+            if url == API:
+                data = json.loads(base64.b64decode(data["content"]))
+            candidate = entry(data)
+            validate(candidate)
+            if _latest is None or version(candidate["version"]) > version(_latest["version"]):
+                _latest = candidate
+                logging.info("Catalog %s via %s", candidate["version"], "API" if url == API else "raw")
+        except Exception as exc:
+            logging.warning("Catalog %s: %s", url.split("?")[0], exc)
+    if _latest is None:
+        raise ValueError("No valid catalog")
+    return _latest
+
+
+def validate(target):
     tag = target["version"]
     wanted = version(tag)
     if (target["url"] != f"{BASE}/releases/download/{tag}/VIREE_VI.elf"
             or target["filename"] != "VIREE_VI.elf"
             or not re.fullmatch("[a-fA-F0-9]{64}", target["checksum"])):
         raise ValueError("Unexpected release URL, filename or SHA-256")
+    return wanted
+
+
+def sync():
+    target = catalog()
+    wanted = validate(target)
+    tag = target["version"]
     source, current = installed()
     if current >= wanted:
         return f"Up to date (catalog {tag})"
-    catalog = fetch(MANAGER + "/repository_refresh", True)
-    repo = one((s for s in catalog["sources"] if s["url"] == source), "Source")
+    manager_catalog = fetch(MANAGER + "/repository_refresh", True)
+    repo = one((s for s in manager_catalog["sources"] if s["url"] == source), "Source")
     if repo.get("error") or any(entry(repo)[k] != target[k]
                                for k in ("version", "checksum", "url")):
-        return f"Waiting for Payload Manager catalog {tag}"
+        return f"Waiting for Payload Manager catalog {tag} (PS5 catalog {entry(repo).get('version')})"
     # The built-in updater may have completed while the catalog was loading.
     before, now = installed()
     if before != source or now >= wanted:

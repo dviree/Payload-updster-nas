@@ -8,6 +8,9 @@ import updater as u
 
 class TestSync(unittest.TestCase):
     def setUp(self):
+        guard = patch.object(u, "idle_guard")
+        self.guard = guard.start()
+        self.addCleanup(guard.stop)
         self.data = b"\x7fELFtest"
         self.payload = dict(id=u.ID, version="v2.0.10", checksum=u.digest(self.data),
                             filename=u.ELF, url=u.BASE + "/releases/download/v2.0.10/" + u.ELF)
@@ -94,6 +97,13 @@ class TestSync(unittest.TestCase):
         self.assertEqual(self.files, self.original)
 
 
+    def test_game_started_during_transfer(self):
+        self.guard.side_effect = [None, RuntimeError("busy")]
+        self.assertRaises(RuntimeError, u.sync)
+        self.assertEqual(self.files, self.original)
+        self.ftp.rename.assert_not_called()
+
+
 class TestSignal(unittest.TestCase):
     def test_wakes(self):
         wake = u.threading.Event()
@@ -120,45 +130,42 @@ class TestSignal(unittest.TestCase):
             self.assertEqual(u.catalog()["version"], "v2.0.58")
 
 
-@patch.object(u.time, "sleep")
+@patch.object(u, "sync")
 @patch.object(u, "urlopen")
-@patch.object(u, "installed_item")
 @patch.object(u, "live")
-class TestActivation(unittest.TestCase):
-    def setUp(self):
-        u._retry_at = 0
-        self.old = ((2, 0, 64), 0)
-        self.new = ((2, 0, 65), 0)
-        self.target = dict(version="v2.0.65", filename=u.ELF, checksum="a"*64,
-                           url=u.BASE + "/releases/download/v2.0.65/" + u.ELF)
-        slot = "repo/viree-vi@1234abcd"
-        self.item = dict(self.target, slot=slot, path="/data/pldmgr/payloads/"+slot+"/"+u.ELF)
+class TestIdle(unittest.TestCase):
+    def test_game(self, live, http, sync):
+        live.return_value = ((2, 0, 66), 1)
+        self.assertIn("Waiting", u.cycle())
+        http.assert_not_called()
+        sync.assert_not_called()
 
-    def test_idle(self, live, item, post, sleep):
-        item.return_value = self.item
-        live.side_effect = [self.old, self.old, OSError(), self.new]
-        self.assertIn("Verified active", u.activate(self.target))
-        self.assertEqual(post.call_args.args[0].full_url, u.MANAGER+"/loadpayload:"+self.item["slot"])
-        self.assertEqual(post.call_args.args[0].get_method(), "POST")
-        post.assert_called_once()
+    def test_setup(self, live, http, sync):
+        live.return_value = ((2, 0, 66), 0)
+        http.return_value.__enter__.return_value.read.side_effect = [
+            b"radio=1\nauto_update=1\n", b"OK", b"radio=1\nauto_update=0\n"]
+        self.assertIn("verified", u.cycle())
+        req = http.call_args_list[1].args[0]
+        self.assertEqual(req.full_url, u.CONFIG)
+        self.assertEqual(req.data, b"auto_update=0\n")
+        sync.assert_not_called()
 
-    def test_no_launch(self, live, item, post, sleep):
-        item.return_value = self.item
-        busy = (self.old[0], 1)
-        for readings in [[busy], [self.new], [self.old, busy], [self.old, self.new]]:
-            live.side_effect = readings
-            u.activate(self.target)
-        post.assert_not_called()
+    def test_unknown_config(self, live, http, sync):
+        live.return_value = ((2, 0, 66), 0)
+        http.return_value.__enter__.return_value.read.return_value = b"# auto_update=1"
+        self.assertRaises(ValueError, u.cycle)
+        sync.assert_not_called()
 
-    def test_checksum(self, live, item, post, sleep):
-        live.return_value = self.old
-        item.return_value = dict(self.item, checksum="b"*64)
-        u.activate(self.target)
-        post.assert_not_called()
+    def test_no_launch(self, live, http, sync):
+        live.return_value = ((2, 0, 65), 0)
+        http.return_value.__enter__.return_value.read.return_value = b"auto_update=0\n"
+        sync.return_value = "Verified installed v2.0.66"
+        with patch.object(u, "validate", return_value=(2, 0, 66)):
+            self.assertIn("next normal launch", u.cycle())
+        http.assert_called_once_with(u.CONFIG, timeout=5)
 
-    def test_throttle(self, live, item, post, sleep):
-        live.return_value = self.old
-        item.return_value = self.item
-        u.activate(self.target)
-        u.activate(self.target)
-        post.assert_called_once()
+    def test_no_status(self, live, http, sync):
+        live.side_effect = OSError("offline")
+        self.assertRaises(OSError, u.cycle)
+        sync.assert_not_called()
+        http.assert_not_called()

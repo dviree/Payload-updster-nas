@@ -1,4 +1,4 @@
-"""Update VIREE VI and FruitBasket Port only while idle. Never launch or stop a PS5 process."""
+"""Update VIREE VI and FruitBasket Port only while idle. Activate verified VIREE VI updates through Payload Manager."""
 from dataclasses import dataclass
 import base64
 import json
@@ -285,6 +285,50 @@ def idle_guard():
         raise RuntimeError("Installation deferred: game running or self-update enabled")
 
 
+_retry_at = 0
+
+
+def activate(target):
+    """Only replace a responding, older copy. Never start a stopped payload."""
+    global _retry_at
+    wanted = validate(target)
+    tag = target["version"]
+    current, game = live()
+    if current >= wanted:
+        return "Active v" + ".".join(map(str, current))
+    if game:
+        return f"Installed {tag}, waiting for GTA VI to close"
+    if time.monotonic() < _retry_at:
+        return f"Waiting for active {tag}"
+    # Allow the ELF's own update check at game exit to finish first.
+    time.sleep(6)
+    item = installed_item()
+    slot = item.get("slot", "")
+    if (version(item["version"]) != wanted or item.get("checksum", "").lower() != target["checksum"].lower()
+            or not re.fullmatch(r"repo/viree-vi@[a-fA-F0-9]{8}", slot)
+            or item.get("path") != "/data/pldmgr/payloads/" + slot + "/" + ELF):
+        return "Launch deferred: installed slot or checksum differs from catalog"
+    if live() != (current, 0):
+        return "Launch deferred: game or version changed"
+    _retry_at = time.monotonic() + 180
+    logging.info("Launching %s through Payload Manager", tag)
+    req = Request(MANAGER + "/loadpayload:" + slot, data=b"",
+                  headers={"X-PLDMGR-Request": "1"})
+    with urlopen(req, timeout=15) as response:
+        response.read(1024)
+    for _ in range(10):
+        time.sleep(1)
+        try:
+            active, game = live()
+        except (OSError, ValueError):
+            continue
+        if active == wanted:
+            return f"Verified active {tag}"
+        if game or active > wanted:
+            break
+    return f"Launch sent, active {tag} not confirmed"
+
+
 def cycle():
     waiting = prepare()
     if waiting:
@@ -292,11 +336,10 @@ def cycle():
     result = sync()
     if result.startswith("Verified installed"):
         logging.info(result)
-    current, game = live()
-    label = "v" + ".".join(map(str, current))
-    if current < validate(_latest):
-        return f"{result}. Active {label}. New version on next normal launch"
-    return f"{result}. Active {label}"
+    try:
+        return f"{result}. {activate(_latest)}"
+    except Exception as exc:
+        return f"{result}. Activation unconfirmed: {exc}"
 
 
 def both():

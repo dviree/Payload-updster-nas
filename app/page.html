@@ -1,0 +1,95 @@
+<!DOCTYPE html>
+<html lang="sv">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>VIREE Apps</title>
+<link rel="icon" href="/icon.png">
+<style>
+* { box-sizing: border-box; margin: 0; }
+html { font-size: 16px; }
+@media (min-width: 1500px) { html { font-size: 26px; } }
+@media (min-width: 3000px) { html { font-size: 52px; } }
+body { background: #101a2b; color: #f3efe6; font-family: system-ui, "Helvetica Neue", Arial, sans-serif; line-height: 1.4; }
+main { max-width: 44rem; margin: 0 auto; padding: 3rem 1.2rem; }
+h1 { font-size: 2rem; margin-bottom: 1.4rem; }
+button { font: inherit; font-weight: 600; border: 0; border-radius: .5rem; padding: .7rem 1.4rem; cursor: pointer; background: #31425f; color: inherit; }
+button:focus { outline: .2rem solid #ffb454; outline-offset: .2rem; }
+#update { background: #ffb454; color: #101a2b; font-size: 1.3rem; width: 100%; padding: 1rem; }
+.off { opacity: .5; }
+#summary { min-height: 1.4rem; margin: .9rem 0 1.4rem; }
+.app { display: flex; align-items: center; background: #1b2940; border-radius: .6rem; padding: 1rem 1.2rem; margin-bottom: .8rem; }
+.what { flex: 1; min-width: 0; padding-right: 1rem; }
+.name { font-size: 1.15rem; font-weight: 600; }
+.version { color: #a9b4c6; font-weight: 400; font-size: .95rem; margin-left: .4rem; }
+.say { color: #a9b4c6; }
+</style>
+</head>
+<body>
+<main>
+<h1>VIREE Apps</h1>
+<button id="update">Uppdatera</button>
+<p id="summary" role="status"></p>
+<div id="apps"></div>
+</main>
+<script>
+"use strict";
+var rows = {}, update = document.getElementById("update"), summary = document.getElementById("summary"), busy = false, timer;
+
+function post(path) {
+  if (busy) return;
+  fetch(path, { method: "POST", headers: { "X-VIREE-Apps": "1" } }).then(poll, poll);
+}
+function add(tag, name, parent) {
+  var node = document.createElement(tag);
+  node.className = name;
+  parent.appendChild(node);
+  return node;
+}
+function row(app) {
+  if (rows[app.id]) return rows[app.id];
+  var box = add("div", "app", document.getElementById("apps")), what = add("div", "what", box), title = add("p", "name", what), r = {};
+  r.name = add("span", "", title);
+  r.version = add("span", "version", title);
+  r.say = add("p", "say", what);
+  r.start = add("button", "", box);
+  r.start.textContent = "Starta";
+  r.start.onclick = function () { post("/api/launch/" + app.id); };
+  return (rows[app.id] = r);
+}
+function show(state) {
+  busy = state.busy;
+  // Not "disabled": that would take the focus away from the controller.
+  update.className = busy ? "off" : "";
+  update.textContent = busy ? "Arbetar …" : "Uppdatera";
+  summary.textContent = state.summary;
+  state.apps.forEach(function (app) {
+    var r = row(app);
+    r.name.textContent = app.name;
+    r.version.textContent = app.have + (app.update && app.latest ? " → " + app.latest : "");
+    r.say.textContent = app.say;
+    r.start.style.visibility = app.have ? "visible" : "hidden";
+    r.start.className = busy ? "off" : "";
+  });
+}
+function poll() {
+  clearTimeout(timer);
+  fetch("/api/state").then(function (r) { return r.json(); }).then(show, function () {
+    summary.textContent = "VIREE Apps körs inte. Starta ELF-filen igen.";
+  }).then(function () { timer = setTimeout(poll, busy ? 700 : 5000); });
+}
+update.onclick = function () { post("/api/update"); };
+document.addEventListener("keydown", function (event) {
+  var step = { 37: -1, 38: -1, 39: 1, 40: 1 }[event.keyCode];
+  if (!step) return;
+  event.preventDefault();
+  var all = [].filter.call(document.querySelectorAll("button"), function (b) { return b.style.visibility !== "hidden"; });
+  var next = all[Math.max(0, Math.min(all.length - 1, all.indexOf(document.activeElement) + step))];
+  next.focus();
+  next.scrollIntoView({ block: "center" });
+});
+update.focus();
+post("/api/check");
+</script>
+</body>
+</html>

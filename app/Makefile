@@ -4,8 +4,6 @@ ifndef PS5_PAYLOAD_SDK
 endif
 include $(PS5_PAYLOAD_SDK)/toolchain/prospero.mk
 
-nas-media.elf: main.c icon0.png
-	$(CC) -O1 -Wall -Werror -o $@ main.c -lkernel_sys -lSceAppInstUtil
-
-clean:
-	rm -f nas-media.elf
+VIREE_Apps.elf: main.c page.html icon0.png
+	$(CC) -Os -Wall -Wextra -Werror -o $@ main.c -lSceAppInstUtil
+	$(STRIP) --strip-unneeded $@

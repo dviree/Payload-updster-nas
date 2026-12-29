@@ -51,6 +51,13 @@ Testa med Actions → Notify NAS updater → Run workflow i VIREE-VI. Följ logg
 
 Efter ett lyckat Build XML på main skickas också en signal. NAS:en kontrollerar även GitHubs Contents API vid start och därefter med minst 90 sekunders mellanrum.
 
-## NAS Media
+## VIREE Apps på PS5
 
-Medieapp för PS5 med filmer, serier, musik och bilder från NAS:en. Se [media/README.md](media/README.md).
+`app/VIREE_Apps.elf` är en vanlig ELF som körs i bakgrunden på PS5 och lägger rutan **VIREE Apps** under Media. Knappen **Uppdatera** hämtar de senaste versionerna av VIREE VI och FruitBasket Port från GitHub och installerar dem om de saknas. **Starta** kör appen. Inget startas automatiskt.
+
+1. Ladda ned [VIREE_Apps.elf](app/VIREE_Apps.elf) och lägg in den i Payload Manager.
+2. Starta den. Öppna sedan VIREE Apps under Media, eller `http://PS5-IP:4207` på mobilen.
+
+ELF:en måste köras för att sidan ska fungera, så lägg den gärna i autoload. Payload Manager 0.6.5 eller nyare krävs, med Payload API påslaget. Den sköter nedladdning och kontroll av SHA-256. Sidan på port 4207 har ingen inloggning och kan nås av alla på det lokala nätverket.
+
+Bygg med `make -C app PS5_PAYLOAD_SDK=/opt/ps5-payload-sdk`. Testa med `python3 -m unittest -v` i mappen `app` (kräver gcc).

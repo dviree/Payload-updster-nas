@@ -41,13 +41,62 @@ class TestSync(unittest.TestCase):
         self.response.geturl.return_value = self.payload["url"]
 
     def request(self, url):
-        if url.startswith(u.SOURCE + "?"):
+        if url.startswith((u.SOURCE + "?", u.FB.source + "?")):
             return dict(payloads=[self.payload])
         self.assertEqual(url, u.MANAGER + "/list_payloads")
         return dict(items=[u.json.loads(self.files[u.META])])
 
     def rename(self, src, dest):
         self.files[dest] = self.files.pop(src)
+
+    def setup_port(self):
+        pkg = u.FB
+        slot = "repo/fruitbasket-port@aabbccdd"
+        self.item.update(id=pkg.id, version="v0.3.10-port9", filename=pkg.elf,
+                         slot=slot, source_url=pkg.source,
+                         path=f"/data/pldmgr/payloads/{slot}/{pkg.elf}")
+        self.files = {pkg.elf: b"old", u.META: u.json.dumps(self.item).encode()}
+        url = pkg.base + "/releases/download/v0.3.10-port10/" + pkg.elf
+        self.payload.update(id=pkg.id, filename=pkg.elf, url=url, version="v0.3.10-port10")
+        self.response.geturl.return_value = url
+
+    def test_port_upgrade(self):
+        self.setup_port()
+        self.assertIn("Verified", u.sync(u.FB))
+        self.assertIn("Up to date", u.sync(u.FB))
+        self.assertEqual(self.files[u.FB.elf], self.data)
+        self.assertNotIn(u.ELF, self.files)
+
+    def test_port_source_isolation(self):
+        self.assertIn("Waiting", u.sync(u.FB))
+        self.ftp.connect.assert_not_called()
+
+    def test_port_cannot_replace_viree(self):
+        self.setup_port()
+        self.files[u.META] = u.json.dumps(dict(self.item, slot="repo/viree-vi@1234abcd")).encode()
+        self.assertRaises(ValueError, u.sync, u.FB)
+        self.ftp.storbinary.assert_not_called()
+
+    def test_port_checksum(self):
+        self.setup_port()
+        self.payload["checksum"] = "0"*64
+        self.assertRaises(ValueError, u.sync, u.FB)
+        self.ftp.storbinary.assert_not_called()
+
+    def test_port_version_rules(self):
+        for v in ("v0.3.10-port2-beta", "main", "v0.3.10-port"):
+            self.assertRaises(ValueError, u.version, v, u.FB)
+        self.assertRaises(ValueError, u.version, "v2.0.96-port1")
+        self.assertLess(u.version("v0.3.10-port1", u.FB), u.version("v0.3.11", u.FB))
+
+    def test_port_does_not_hide_vi(self):
+        with patch.object(u, "cycle", return_value="OK"), patch.object(u, "sync", side_effect=ValueError("broken")):
+            self.assertIn("VIREE VI: OK | FruitBasket Port: Deferred", u.both())
+
+    def test_both_busy(self):
+        with patch.object(u, "live", return_value=((2, 0, 97), 1)):
+            self.assertIn("Waiting", u.both())
+            self.ftp.connect.assert_not_called()
 
     def test_once(self):
         self.assertIn("Verified", u.sync())

@@ -50,3 +50,7 @@ Workflow-filen notify-nas.yml i dviree/VIREE-VI skickar ordet `check` till den p
 Testa med Actions → Notify NAS updater → Run workflow i VIREE-VI. Följ loggen efter "Release signal received". GitHub Actions kan köa körningar och händelser från GITHUB_TOKEN kan utebli. Den ordinarie kontrollen fortsätter även utan signal.
 
 Efter ett lyckat Build XML på main skickas också en signal. NAS:en kontrollerar även GitHubs Contents API vid start och därefter med minst 90 sekunders mellanrum.
+
+## NAS Media
+
+Medieapp för PS5 med filmer, serier, musik och bilder från NAS:en. Se [media/README.md](media/README.md).

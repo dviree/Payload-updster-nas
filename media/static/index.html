@@ -1,0 +1,30 @@
+<!DOCTYPE html>
+<html lang="sv">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>NAS Media</title>
+<link rel="icon" href="/static/icon.png">
+<link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+<nav id="menu"></nav>
+<main id="view"></main>
+<div id="player" hidden>
+  <video id="video" playsinline></video>
+  <div id="cover"><img id="coverart" alt=""><p id="covertitle"></p></div>
+  <div id="subs"></div>
+  <div id="spinner" hidden></div>
+  <div id="notice" hidden></div>
+  <div id="controls">
+    <p id="nowplaying"></p>
+    <div id="track"><div id="fill"></div></div>
+    <div id="times"><span id="now"></span><span id="left"></span></div>
+    <div id="buttons"></div>
+  </div>
+</div>
+<div id="toast" role="status" hidden></div>
+<script src="/static/hls.light.min.js"></script>
+<script src="/static/app.js"></script>
+</body>
+</html>

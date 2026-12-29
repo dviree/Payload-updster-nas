@@ -391,7 +391,31 @@ from datetime import datetime, timezone
 
 dashboard_lock = threading.Lock()
 dashboard_history = deque(maxlen=50)
-dashboard_state = {"status": "Starting", "checked_at": None}
+dashboard_state = {"status": "Starting", "checked_at": None, "packages": []}
+
+def dashboard_inventory():
+    rows = []
+    for pkg in (VI, FB):
+        row = {"name": pkg.repo, "installed": None, "active": None}
+        try:
+            item = installed_item(pkg)
+            row["installed"] = item["version"] if item else None
+        except Exception:
+            row["unavailable"] = True
+        if pkg == VI:
+            try:
+                row["active"] = "v" + ".".join(map(str, live()[0]))
+            except Exception:
+                pass
+        rows.append(row)
+    with dashboard_lock:
+        dashboard_state["packages"] = rows
+
+def dashboard_poll():
+    while True:
+        dashboard_inventory()
+        time.sleep(15)
+
 
 def dashboard_record(status):
     with dashboard_lock:
@@ -403,17 +427,17 @@ def dashboard_record(status):
 DASHBOARD_HTML = """<!doctype html><html><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Payload Updster</title><style>
-body{background:#101827;color:#eef4ff;font:24px system-ui,sans-serif;margin:5vw}
-h1{font-size:42px}article{background:#202c40;padding:24px;margin:16px 0;border-radius:12px}
+body{background:#101827;color:#eef4ff;font:clamp(16px,2vw,24px) system-ui,sans-serif;margin:4vw;max-width:1100px}
+h1{font-size:clamp(28px,4vw,42px)}article{background:#202c40;padding:24px;margin:16px 0;border-radius:12px}
 small{color:#aabbd2}button{font:inherit;padding:12px 24px}button:focus{outline:4px solid #69aaff}
 </style></head><body><h1>Payload Updster</h1><small id="connection">Connecting...</small>
-<main id="packages"></main><button autofocus onclick="refresh()">Refresh status</button>
+<main id="packages"></main><section id="operation"></section><button autofocus onclick="refresh()">Refresh status</button>
 <h2>Update history</h2><section id="history"></section><script>
-function card(parent,txt){var a=document.createElement('article');a.textContent=txt;parent.appendChild(a)}
+function card(parent,txt){var a=document.createElement('article');a.textContent=txt;parent.appendChild(a);return a} function local(t){return t?new Date(t).toLocaleString('sv-SE',{timeZone:'Europe/Stockholm'}):'pending'}
 async function refresh(){try{var r=await fetch('/api/status',{cache:'no-store'});if(!r.ok)throw Error();
-var s=await r.json();document.getElementById('connection').textContent='Last check: '+(s.checked_at||'pending');
-var p=document.getElementById('packages');p.textContent='';s.status.split(' | ').forEach(x=>card(p,x));
-var h=document.getElementById('history');h.textContent='';s.history.forEach(x=>card(h,x.time+' — '+x.status));
+var s=await r.json();document.getElementById('connection').textContent='Last check: '+local(s.checked_at);
+var p=document.getElementById('packages');p.textContent='';(s.packages||[]).forEach(x=>{var a=card(p,x.name+' — Installed: '+(x.unavailable?'Unavailable':x.installed||'Not installed')+' | Active: '+(x.active||'Not verified'));if(x.active&&x.active===x.installed)a.style.borderLeft='5px solid #55d68b'});var o=document.getElementById('operation');o.textContent='';s.status.split(' | ').forEach(x=>{var a=card(o,x);if(x.includes('Up to date'))a.style.borderLeft='5px solid #55d68b'});
+var h=document.getElementById('history');h.textContent='';s.history.forEach(x=>card(h,local(x.time)+' — '+x.status));
 }catch(e){document.getElementById('connection').textContent='NAS unavailable; displayed status may be stale'}}
 refresh();setInterval(refresh,5000);
 </script></body></html>"""
@@ -448,6 +472,7 @@ def start_dashboard():
 if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
     start_dashboard()
+    threading.Thread(target=dashboard_poll, daemon=True).start()
     wake = threading.Event()
     threading.Thread(target=notifications, args=(wake,), daemon=True).start()
     previous = None

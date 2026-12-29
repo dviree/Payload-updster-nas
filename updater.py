@@ -1,4 +1,5 @@
-"""Install VIREE VI only while idle. Never launch or stop a PS5 process."""
+"""Update VIREE VI and FruitBasket Port only while idle. Never launch or stop a PS5 process."""
+from dataclasses import dataclass
 import base64
 import json
 import logging
@@ -12,13 +13,33 @@ import io
 import secrets
 from urllib.request import Request, urlopen
 
-BASE = "https://github.com/dviree/VIREE-VI"
-RAW = "https://raw.githubusercontent.com/dviree/VIREE-VI/"
-SOURCE = RAW + "main/repo.json"
-SOURCES = {SOURCE, RAW + "refs/heads/main/repo.json", BASE + "/raw/main/repo.json",
-           BASE + "/raw/refs/heads/main/repo.json"}
+@dataclass(frozen=True)
+class Package:
+    repo: str
+    id: str
+    elf: str
+
+    @property
+    def base(self):
+        return "https://github.com/dviree/" + self.repo
+
+    @property
+    def source(self):
+        return "https://raw.githubusercontent.com/dviree/" + self.repo + "/main/repo.json"
+
+    @property
+    def sources(self):
+        return {root + suffix for root in (self.base + "/raw/", self.source.removesuffix("main/repo.json"))
+                for suffix in ("main/repo.json", "refs/heads/main/repo.json")}
+
+
+VI = Package("VIREE-VI", "viree-vi", "VIREE_VI.elf")
+FB = Package("FruitBasket-port", "fruitbasket-port", "FruitBasket-port.elf")
+BASE = VI.base
+SOURCE = VI.source
+SOURCES = VI.sources
 MANAGER = "http://" + os.environ["PS5_HOST"] + ":8084"
-ID = "viree-vi"
+ID = VI.id
 
 
 def fetch(url, post=False):
@@ -28,7 +49,12 @@ def fetch(url, post=False):
         return json.load(response)
 
 
-def version(value):
+def version(value, pkg=VI):
+    if pkg == FB:
+        match = re.fullmatch(r"v?(\d+)\.(\d+)\.(\d+)(?:-port[.-]?(\d+))?", value)
+        if not match:
+            raise ValueError("Unexpected FruitBasket version")
+        return tuple(map(int, match.groups("0")))
     if not re.fullmatch(r"v?[0-9]+\.[0-9]+\.[0-9]+", value):
         raise ValueError("Expected stable version: %r" % value)
     return tuple(map(int, value.lstrip("v").split(".")))
@@ -41,20 +67,22 @@ def one(rows, label):
     return matches[0]
 
 
-def entry(repo):
-    return one((p for p in repo["payloads"] if p.get("id") == ID), ID)
+def entry(repo, pkg=VI):
+    return one((p for p in repo["payloads"] if p.get("id") == pkg.id), pkg.id)
 
 
-def installed_item():
+def installed_item(pkg=VI):
     rows = fetch(MANAGER + "/list_payloads")["items"]
-    item = one((p for p in rows if p.get("id") == ID and
-                p.get("source_url") in SOURCES), "Installed VIREE VI from dviree")
-    return item
+    matches = [p for p in rows if p.get("id") == pkg.id and p.get("source_url") in pkg.sources]
+    if pkg == FB and not matches:
+        return None
+    return one(matches, "Installed " + pkg.repo + " from dviree")
 
 
-def installed():
-    item = installed_item()
-    return item["source_url"], version(item["version"])
+def installed(pkg=VI):
+    item = installed_item(pkg)
+    if item:
+        return item["source_url"], version(item["version"], pkg)
 
 
 API = "https://api.github.com/repos/dviree/VIREE-VI/contents/repo.json?ref=main"
@@ -86,17 +114,17 @@ def catalog():
     return _latest
 
 
-def validate(target):
+def validate(target, pkg=VI):
     tag = target["version"]
-    wanted = version(tag)
-    if (target["url"] != f"{BASE}/releases/download/{tag}/VIREE_VI.elf"
-            or target["filename"] != "VIREE_VI.elf"
+    wanted = version(tag, pkg)
+    if (target["id"] != pkg.id or target["url"] != f"{pkg.base}/releases/download/{tag}/{pkg.elf}"
+            or target["filename"] != pkg.elf
             or not re.fullmatch("[a-fA-F0-9]{64}", target["checksum"])):
         raise ValueError("Unexpected release URL, filename or SHA-256")
     return wanted
 
 
-ELF = "VIREE_VI.elf"
+ELF = VI.elf
 META = "meta.json"
 LIMIT = 32 * 1024 * 1024
 
@@ -105,8 +133,8 @@ def digest(blob):
     return hashlib.sha256(blob).hexdigest()
 
 
-def download(target):
-    validate(target)
+def download(target, pkg=VI):
+    validate(target, pkg)
     with urlopen(target["url"], timeout=45) as response:
         if not response.geturl().startswith("https://"):
             raise ValueError("Insecure redirect")
@@ -128,20 +156,20 @@ def read_remote(ftp, name):
     return buf.getvalue()
 
 
-def transfer(ftp, item, target, data):
+def transfer(ftp, item, target, data, pkg=VI):
     slot = item["slot"]
-    if (not re.fullmatch(r"repo/viree-vi@[a-fA-F0-9]{8}", slot)
-            or item["path"] != "/data/pldmgr/payloads/" + slot + "/" + ELF):
+    if (not re.fullmatch(r"repo/" + re.escape(pkg.id) + r"@[a-fA-F0-9]{8}", slot)
+            or item["path"] != "/data/pldmgr/payloads/" + slot + "/" + pkg.elf):
         raise ValueError("Unexpected Payload Manager slot: " + slot)
     ftp.cwd(item["path"].rsplit("/", 1)[0])
     original = read_remote(ftp, META)
     meta = json.loads(original)
-    if (meta["kind"] != "repo" or meta["id"] != ID or meta["filename"] != ELF
-            or meta["source_url"] != item["source_url"] or meta["source_url"] not in SOURCES
-            or version(meta["version"]) != version(item["version"])
-            or version(meta["version"]) >= validate(target)):
+    if (meta["kind"] != "repo" or meta["id"] != pkg.id or meta["filename"] != pkg.elf
+            or meta["source_url"] != item["source_url"] or meta["source_url"] not in pkg.sources
+            or version(meta["version"], pkg) != version(item["version"], pkg)
+            or version(meta["version"], pkg) >= validate(target, pkg)):
         raise ValueError("Slot changed or metadata mismatch")
-    old = read_remote(ftp, ELF)
+    old = read_remote(ftp, pkg.elf)
     # A connection loss between the two renames may leave only metadata pending.
     if old != data and digest(old) != meta["checksum"].lower():
         raise ValueError("Existing ELF checksum differs from metadata")
@@ -162,26 +190,26 @@ def transfer(ftp, item, target, data):
         return tmp
 
     try:
-        binary = stage(ELF, data) if old != data else None
+        binary = stage(pkg.elf, data) if old != data else None
         record = stage(META, new_meta)
-        if read_remote(ftp, META) != original or read_remote(ftp, ELF) != old:
+        if read_remote(ftp, META) != original or read_remote(ftp, pkg.elf) != old:
             raise RuntimeError("PS5 changed during transfer")
         idle_guard()
         if binary:
-            ftp.rename(binary, ELF)
+            ftp.rename(binary, pkg.elf)
             staged.remove(binary)
         try:
-            if read_remote(ftp, ELF) != data or read_remote(ftp, META) != original:
+            if read_remote(ftp, pkg.elf) != data or read_remote(ftp, META) != original:
                 raise RuntimeError("PS5 changed before metadata update")
             ftp.rename(record, META)
             staged.remove(record)
         except Exception:
-            if binary and read_remote(ftp, META) == original and read_remote(ftp, ELF) == data:
-                backup = stage(ELF, old)
-                ftp.rename(backup, ELF)
+            if binary and read_remote(ftp, META) == original and read_remote(ftp, pkg.elf) == data:
+                backup = stage(pkg.elf, old)
+                ftp.rename(backup, pkg.elf)
                 staged.remove(backup)
             raise
-        if read_remote(ftp, META) != new_meta or read_remote(ftp, ELF) != data:
+        if read_remote(ftp, META) != new_meta or read_remote(ftp, pkg.elf) != data:
             raise RuntimeError("Final verification failed")
     finally:
         for tmp in staged:
@@ -191,22 +219,24 @@ def transfer(ftp, item, target, data):
                 logging.warning("Could not clean PS5 staging file %s", tmp)
 
 
-def sync():
-    target = catalog()
-    wanted = validate(target)
-    item = installed_item()
-    if version(item["version"]) >= wanted:
+def sync(pkg=VI):
+    item = installed_item(pkg)
+    if item is None:
+        return "Waiting for first installation via Payload Manager"
+    target = catalog() if pkg == VI else entry(fetch(pkg.source + "?t=" + str(int(time.time()))), pkg)
+    wanted = validate(target, pkg)
+    if version(item["version"], pkg) >= wanted:
         return f"Up to date (installed {item['version']})"
     idle_guard()
     tag = target["version"]
     with ftplib.FTP() as ftp:
         ftp.connect(os.environ["PS5_HOST"], 2121, timeout=20)
         ftp.login()
-        logging.info("Downloading %s from GitHub Releases to RAM", tag)
-        data = download(target)
+        logging.info("Downloading %s %s from GitHub Releases to RAM", pkg.repo, tag)
+        data = download(target, pkg)
         logging.info("SHA-256 OK, transferring %s to PS5", tag)
-        transfer(ftp, item, target, data)
-    if installed() != (item["source_url"], wanted):
+        transfer(ftp, item, target, data, pkg)
+    if installed(pkg) != (item["source_url"], wanted):
         raise RuntimeError("FTP verified, awaiting Payload Manager confirmation")
     return f"Verified installed {tag} via FTP"
 
@@ -269,6 +299,22 @@ def cycle():
     return f"{result}. Active {label}"
 
 
+def both():
+    # Keep FTP writes serialized. Each sync also rechecks idle status before replacing files.
+    try:
+        vi = cycle()
+        if vi.startswith(("Waiting", "Status changed", "Saved and verified")):
+            return f"Both packages: {vi}"
+    except Exception as exc:
+        vi = f"Retrying: {exc}"
+    try:
+        idle_guard()
+        fb = sync(FB)
+    except Exception as exc:
+        fb = f"Deferred: {exc}"
+    return f"VIREE VI: {vi} | FruitBasket Port: {fb}"
+
+
 TOPIC = "dviree-viree-vi-catalog"
 
 
@@ -302,7 +348,7 @@ if __name__ == "__main__":
     while True:
         started = time.monotonic()
         try:
-            status = cycle()
+            status = both()
         except Exception as exc:
             status = f"Retrying: {exc}"
         if status != previous:

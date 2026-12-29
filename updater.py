@@ -383,8 +383,71 @@ def notifications(wake):
         delay = min(delay * 2, 120)
 
 
+
+# Read-only LAN dashboard; no Docker socket or remote execution.
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from collections import deque
+from datetime import datetime, timezone
+
+dashboard_lock = threading.Lock()
+dashboard_history = deque(maxlen=50)
+dashboard_state = {"status": "Starting", "checked_at": None}
+
+def dashboard_record(status):
+    with dashboard_lock:
+        now = datetime.now(timezone.utc).isoformat()
+        if status != dashboard_state["status"]:
+            dashboard_history.appendleft({"time": now, "status": status})
+        dashboard_state.update(status=status, checked_at=now)
+
+DASHBOARD_HTML = """<!doctype html><html><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Payload Updster</title><style>
+body{background:#101827;color:#eef4ff;font:24px system-ui,sans-serif;margin:5vw}
+h1{font-size:42px}article{background:#202c40;padding:24px;margin:16px 0;border-radius:12px}
+small{color:#aabbd2}button{font:inherit;padding:12px 24px}button:focus{outline:4px solid #69aaff}
+</style></head><body><h1>Payload Updster</h1><small id="connection">Connecting...</small>
+<main id="packages"></main><button autofocus onclick="refresh()">Refresh status</button>
+<h2>Update history</h2><section id="history"></section><script>
+function card(parent,txt){var a=document.createElement('article');a.textContent=txt;parent.appendChild(a)}
+async function refresh(){try{var r=await fetch('/api/status',{cache:'no-store'});if(!r.ok)throw Error();
+var s=await r.json();document.getElementById('connection').textContent='Last check: '+(s.checked_at||'pending');
+var p=document.getElementById('packages');p.textContent='';s.status.split(' | ').forEach(x=>card(p,x));
+var h=document.getElementById('history');h.textContent='';s.history.forEach(x=>card(h,x.time+' — '+x.status));
+}catch(e){document.getElementById('connection').textContent='NAS unavailable; displayed status may be stale'}}
+refresh();setInterval(refresh,5000);
+</script></body></html>"""
+
+class DashboardHandler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        if self.path == "/api/status":
+            with dashboard_lock:
+                body = json.dumps(dict(dashboard_state, history=list(dashboard_history))).encode()
+            kind = "application/json"
+        elif self.path == "/":
+            body = DASHBOARD_HTML.encode()
+            kind = "text/html; charset=utf-8"
+        else:
+            self.send_error(404)
+            return
+        self.send_response(200)
+        self.send_header("Content-Type", kind)
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *args):
+        pass
+
+def start_dashboard():
+    server = ThreadingHTTPServer(("0.0.0.0", 8646), DashboardHandler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+
+
 if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
+    start_dashboard()
     wake = threading.Event()
     threading.Thread(target=notifications, args=(wake,), daemon=True).start()
     previous = None
@@ -394,6 +457,7 @@ if __name__ == "__main__":
             status = both()
         except Exception as exc:
             status = f"Retrying: {exc}"
+        dashboard_record(status)
         if status != previous:
             logging.info(status)
             previous = status

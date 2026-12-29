@@ -205,16 +205,61 @@ class TestIdle(unittest.TestCase):
         self.assertRaises(ValueError, u.cycle)
         sync.assert_not_called()
 
-    def test_no_launch(self, live, http, sync):
-        live.return_value = ((2, 0, 65), 0)
+    def test_already_installed_activation(self, live, http, sync):
+        live.return_value = ((2, 0, 97), 0)
         http.return_value.__enter__.return_value.read.return_value = b"auto_update=0\n"
-        sync.return_value = "Verified installed v2.0.66"
-        with patch.object(u, "validate", return_value=(2, 0, 66)):
-            self.assertIn("next normal launch", u.cycle())
-        http.assert_called_once_with(u.CONFIG, timeout=5)
+        sync.return_value = "Up to date (installed v2.0.98)"
+        with patch.object(u, "_latest", dict(version="v2.0.98")), patch.object(
+                u, "activate", return_value="Verified active v2.0.98") as activate:
+            self.assertIn("Verified active v2.0.98", u.cycle())
+            activate.assert_called_once_with(u._latest)
 
     def test_no_status(self, live, http, sync):
         live.side_effect = OSError("offline")
         self.assertRaises(OSError, u.cycle)
         sync.assert_not_called()
         http.assert_not_called()
+
+
+@patch.object(u.time, "sleep")
+@patch.object(u, "urlopen")
+@patch.object(u, "installed_item")
+@patch.object(u, "live")
+class TestActivation(unittest.TestCase):
+    def setUp(self):
+        u._retry_at = 0
+        self.old = ((2, 0, 64), 0)
+        self.new = ((2, 0, 65), 0)
+        self.target = dict(id=u.ID, version="v2.0.65", filename=u.ELF, checksum="a"*64,
+                           url=u.BASE + "/releases/download/v2.0.65/" + u.ELF)
+        slot = "repo/viree-vi@1234abcd"
+        self.item = dict(self.target, slot=slot, path="/data/pldmgr/payloads/"+slot+"/"+u.ELF)
+
+    def test_idle(self, live, item, post, sleep):
+        item.return_value = self.item
+        live.side_effect = [self.old, self.old, OSError(), self.new]
+        self.assertIn("Verified active", u.activate(self.target))
+        self.assertEqual(post.call_args.args[0].full_url, u.MANAGER+"/loadpayload:"+self.item["slot"])
+        self.assertEqual(post.call_args.args[0].get_method(), "POST")
+        post.assert_called_once()
+
+    def test_no_launch(self, live, item, post, sleep):
+        item.return_value = self.item
+        busy = (self.old[0], 1)
+        for readings in [[busy], [self.new], [self.old, busy], [self.old, self.new]]:
+            live.side_effect = readings
+            u.activate(self.target)
+        post.assert_not_called()
+
+    def test_checksum(self, live, item, post, sleep):
+        live.return_value = self.old
+        item.return_value = dict(self.item, checksum="b"*64)
+        u.activate(self.target)
+        post.assert_not_called()
+
+    def test_throttle(self, live, item, post, sleep):
+        live.return_value = self.old
+        item.return_value = self.item
+        u.activate(self.target)
+        u.activate(self.target)
+        post.assert_called_once()

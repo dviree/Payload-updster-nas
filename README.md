@@ -1,12 +1,23 @@
-# VIREE VI på NAS
+# VIREE VI och FruitBasket Port på NAS
 
-Docker-tjänsten följer [dviree/VIREE-VI](https://github.com/dviree/VIREE-VI) via main/repo.json. Den kontrollerar var 15:e sekund efter varje försök. GitHubs cache kan fördröja uppdateringen. En release som saknas i katalogen installeras först när katalogen uppdaterats.
+Docker-tjänsten följer [dviree/VIREE-VI](https://github.com/dviree/VIREE-VI) och [dviree/FruitBasket-port](https://github.com/dviree/FruitBasket-port) via respektive repo.json. Den kontrollerar var 15:e sekund efter varje försök. GitHubs cache kan fördröja uppdateringen. En release som saknas i katalogen installeras först när katalogen uppdaterats.
 
 ## Installation
 
 Installera VIREE VI en gång via Payload Manager från https://raw.githubusercontent.com/dviree/VIREE-VI/main/repo.json och kontrollera att NAS:en når Payload Manager på port 8084 och PS5:ans FTP-server på port 2121 med anonym inloggning. FTP skickar data i klartext. Använd endast i ett betrott lokalt nätverk. Tjänsten använder HTTP lokalt och behöver inga inkommande portar.
 
-Kör via SSH på NAS:en med Docker Compose och Git. Byt IP till konsolens adress.
+För FruitBasket Port lägger du till [katalogen](https://raw.githubusercontent.com/dviree/FruitBasket-port/main/repo.json) i Payload Manager och installerar FruitBasket Port en gång. Använd just den adressen. Lokala kopior och andra källor ändras inte. VIREE VI:s webbstatus krävs även för porten. Varje paket har sin egen version, fil och kontrollsumma. Tjänsten uppdaterar endast FruitBasket-port.elf i Payload Manager. Den kör inga appar och ändrar inte FGNG. Låt bli att uppdatera porten från spelmobilens butik, som kan ersätta den med originalet. Stäng av Menu in the phone i VIREE VI före första testet.
+
+Befintlig installation på NAS
+
+```sh
+cd /volume2/docker/Payload-updster-nas &&
+git pull --ff-only &&
+docker compose up -d --build updater &&
+docker compose logs --tail 20 updater
+```
+
+Ny installation med Docker Compose och Git. Byt IP till konsolens adress.
 
 ```sh
 git clone https://github.com/dviree/Payload-updster-nas.git
@@ -22,8 +33,9 @@ Ctrl+C avslutar loggvisningen. Kör `docker compose down` i samma mapp för att 
 
 ## Beteende
 
-- Enbart stabila versioner med tre siffror eller tal, t.ex. v2.0.56. Kräver exakt en matchande installation från dviree. Lokala ELF-filer hoppas över.
-- NAS:en laddar ned VIREE_VI.elf från GitHub Releases till RAM och kontrollerar ELF-signatur och SHA-256 mot katalogen. Ingen lokal ELF-fil skapas. PS5:ans egen katalog behöver inte hinna ikapp.
+- För FruitBasket stöds även portversioner som v0.3.10-port1 och v0.3.10-port2. Numren jämförs numeriskt. Katalogen uppdateras av portens GitHub Actions vid publicering. En utebliven första installation påverkar inte VIREE VI.
+- VIREE VI följer enbart stabila versioner med tre siffror eller tal, t.ex. v2.0.56. Kräver exakt en matchande installation från dviree. Lokala ELF-filer hoppas över.
+- NAS:en laddar ned VIREE_VI.elf eller FruitBasket-port.elf från GitHub Releases till RAM och kontrollerar ELF-signatur och SHA-256 mot katalogen. Ingen lokal ELF-fil skapas. PS5:ans egen katalog behöver inte hinna ikapp.
 - Uppdateraren använder /list_payloads för att hitta rätt installation. Den överför filen och meta.json via FTP, läser tillbaka tillfälliga filer, byter namn på dem och verifierar innehållet samt versionen. Befintlig ELF måste stämma med den gamla eller nya kontrollsumman. FTP-servern måste stödja namnbyte över befintlig fil.
 - Filbytena sker separat. Vid avbrott mellan dem kan versionen tillfälligt vara fel. Nästa försök med samma utgåva kan slutföra bytet. Undvik samtidiga manuella installationer. Vid anslutningsfel kan tillfälliga .part-filer ligga kvar på PS5.
 - Låt VIREE VI:s webbgränssnitt på port 4206 vara på. När spelet rapporteras stängt sätter tjänsten auto_update=0 i VIREE VI via /api/config, läser tillbaka inställningen och väntar till nästa kontroll. Det gör NAS:en till ensam uppdaterare. Vill du återgå till inbyggda uppdateringar, stoppa containern före ändring till auto_update=1.
@@ -31,7 +43,7 @@ Ctrl+C avslutar loggvisningen. Kör `docker compose down` i samma mapp för att 
 - Om konsolen är offline görs nya försök automatiskt. Loggen visar statusändringar. Tider anges i UTC.
 - Testa lokalt med `python3 -m unittest -v`. Testerna simulerar konsolen och GitHub.
 
-## Webhook via GitHub Actions och ntfy
+## Webhook för VIREE VI via GitHub Actions och ntfy
 
 Workflow-filen notify-nas.yml i dviree/VIREE-VI skickar ordet `check` till den publika kanalen `dviree-viree-vi-catalog` på ntfy.sh vid publicerad release och när repo.json ändras på main. NAS:en lyssnar via utgående HTTPS. Ingen inkommande port krävs. Vem som helst kan skicka en signal, men den kan bara tidigarelägga en vanlig kontroll. Ingen URL, version eller kod tas från signalen. Kontroller startar med minst fem sekunders mellanrum.
 

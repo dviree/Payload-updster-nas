@@ -53,11 +53,12 @@ Efter ett lyckat Build XML på main skickas också en signal. NAS:en kontrollera
 
 ## VIREE Apps på PS5
 
-`app/VIREE_Apps.elf` är en vanlig ELF som körs i bakgrunden på PS5 och lägger rutan **VIREE Apps** under Media. Knappen **Uppdatera** hämtar de senaste versionerna av VIREE VI och FruitBasket Port från GitHub och installerar dem om de saknas. **Starta** kör appen. Inget startas automatiskt.
+`app/VIREE_Apps.elf` är en vanlig ELF som körs i bakgrunden på PS5. När du startar den öppnas sidan i webbläsaren. Den försöker också lägga rutan **VIREE Apps** under Media. Knappen **Uppdatera** hämtar de senaste versionerna av VIREE VI och FruitBasket Port från GitHub och installerar dem om de saknas. **Starta** kör appen. Inget startas automatiskt.
 
 1. Ladda ned [VIREE_Apps.elf](app/VIREE_Apps.elf) och lägg in den i Payload Manager.
-2. Starta den. Öppna sedan VIREE Apps under Media, eller `http://PS5-IP:4207` på mobilen.
+2. Starta den. Sidan öppnas av sig själv. Adressen till mobilen visas i notisen (`http://PS5-IP:4207`).
+3. Stäng sidan när du är klar. Öppna den igen genom att starta ELF:en igen eller via rutan under Media.
 
-ELF:en måste köras för att sidan ska fungera, så lägg den gärna i autoload. Payload Manager 0.6.5 eller nyare krävs, med Payload API påslaget. Den sköter nedladdning och kontroll av SHA-256. Sidan på port 4207 har ingen inloggning och kan nås av alla på det lokala nätverket.
+Saknas rutan under Media står felkoden längst ned på sidan. Payload Manager 0.6.5 eller nyare krävs, med Payload API påslaget. Den sköter nedladdning och kontroll av SHA-256. Sidan på port 4207 har ingen inloggning och kan nås av alla på det lokala nätverket.
 
 Bygg med `make -C app PS5_PAYLOAD_SDK=/opt/ps5-payload-sdk`. Testa med `python3 -m unittest -v` i mappen `app` (kräver gcc).

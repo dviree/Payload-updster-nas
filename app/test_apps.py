@@ -162,6 +162,10 @@ class Apps(unittest.TestCase):
         while json.loads(self.call("/api/state")[1])["busy"]:
             time.sleep(0.05)
 
+    def test_tile_button(self):
+        self.assertIn("Titta under Media", self.job("/api/tile")[0])
+        self.assertIn("PS5 tog emot den", json.loads(self.call("/api/state")[1])["tile"])
+
     def test_requests(self):
         self.assertIn(b"Uppdatera", self.call("/")[1])
         self.assertTrue(self.call("/icon.png")[1].startswith(b"\x89PNG"))

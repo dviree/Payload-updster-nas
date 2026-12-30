@@ -1,8 +1,9 @@
 /* VIREE Apps: a background ELF for the PS5 with one page and an update button.
- * The page is a tile in the Media tab (http://127.0.0.1:4207/). Downloads, checksums and storage
+ * Starting the ELF opens the page (http://127.0.0.1:4207/); it is also a tile in the Media tab. Downloads, checksums and storage
  * are left to Payload Manager (port 8084, PAYLOAD_API.md in itsPLK/ps5-payload-manager). */
 #include <arpa/inet.h>
 #include <errno.h>
+#include <ifaddrs.h>
 #include <netinet/in.h>
 #include <pthread.h>
 #include <signal.h>
@@ -18,6 +19,7 @@
 #include <unistd.h>
 #ifndef HOST_TEST
 #include <ps5/kernel.h>
+#include <ps5/klog.h>
 #include <sys/syscall.h>
 #endif
 
@@ -27,7 +29,8 @@
 #ifndef PM_PORT
 #define PM_PORT 8084
 #endif
-#define TILE_ID "VRAP00001"
+#define TILE_ID "VRAP00002"
+#define OLD_TILE_ID "VRAP00001" /* the first version's, never shown */
 #define DATA_DIR "/data/viree_apps"
 
 #define INCBIN(name, file) \
@@ -51,6 +54,7 @@ static struct app apps[] = {
 static pthread_mutex_t mx = PTHREAD_MUTEX_INITIALIZER; /* apps' texts and busy */
 static int busy;
 static char summary[200] = "";
+static char tile[120] = "";       /* what became of the tile */
 
 /* --- PS5 --- */
 
@@ -74,6 +78,8 @@ int sceAppInstUtilInitialize(void);
 int sceAppInstUtilAppInstallAll(void *);
 int sceAppInstUtilAppUnInstall(const char *);
 int sceAppInstUtilTerminate(void);
+int sceUserServiceInitialize(const int *);
+int sceSystemServiceLaunchWebBrowser(const char *, void *);
 
 static int file_is(const char *path, const char *data, size_t size) {
     FILE *f = fopen(path, "rb");
@@ -92,38 +98,93 @@ static int file_put(const char *path, const char *data, size_t size) {
     return fclose(f) || n != size ? -1 : 0;
 }
 
-/* The tile in the Media tab, put in the same way as VIREE VI's (payload/tile.h there). */
-static int tile_setup(void) {
+/* The tile in the Media tab, put in the same way as Payload Manager's (src/app_installer.c there).
+ * It needs sceUserServiceInitialize first. again = also when it is in already. Returns 0 or the error; step says where. */
+static int tile_setup(int again, const char **step) {
     static const char param[] =
-        "{\n  \"applicationCategoryType\": 65536,\n  \"titleId\": \"" TILE_ID "\",\n"
-        "  \"deeplinkUri\": \"http://127.0.0.1:4207/\",\n  \"localizedParameters\": {\n"
-        "    \"defaultLanguage\": \"en-US\",\n    \"en-US\": {\n      \"titleName\": \"VIREE Apps\"\n    }\n  }\n}\n";
+        "{\n    \"titleId\": \"" TILE_ID "\",\n    \"applicationCategoryType\": 65536,\n"
+        "    \"deeplinkUri\": \"http://127.0.0.1:4207/\",\n    \"localizedParameters\": {\n"
+        "        \"defaultLanguage\": \"en-US\",\n        \"en-US\": {\n            \"titleName\": \"VIREE Apps\"\n        }\n    }\n}\n";
     const char *pp = "/user/app/" TILE_ID "/sce_sys/param.json", *ip = "/user/app/" TILE_ID "/sce_sys/icon0.png";
     const char *done = DATA_DIR "/tile_installed.txt"; /* written only when the PS5 took the tile */
     size_t icon_size = (size_t)(icon_png_end - icon_png);
     int (*install)(const char *, const char *, void *) = NULL;
+    struct stat st;
     uint32_t handle = 0;
     int rc;
 
-    if (file_is(done, TILE_ID, strlen(TILE_ID)) && file_is(pp, param, sizeof(param) - 1) && file_is(ip, icon_png, icon_size)) return 0;
+    *step = "redan på plats";
+    if (!again && file_is(done, TILE_ID, strlen(TILE_ID)) && file_is(pp, param, sizeof(param) - 1) && file_is(ip, icon_png, icon_size)) return 0;
     remove(done);
+    *step = "start";
     if ((rc = sceAppInstUtilInitialize())) return rc;
-    sceAppInstUtilAppUnInstall(TILE_ID); /* a half installed one */
-    mkdir("/user/app", 0700);
+    *step = "filer";
+    mkdir("/user/app", 0755);
     mkdir("/user/app/" TILE_ID, 0755);
     mkdir("/user/app/" TILE_ID "/sce_sys", 0755);
     if (file_put(pp, param, sizeof(param) - 1) || file_put(ip, icon_png, icon_size)) {
+        rc = errno ? errno : -1;
         sceAppInstUtilTerminate();
-        return -1;
+        return rc;
     }
     if (!kernel_dynlib_handle(-1, "libSceAppInstUtil.sprx", &handle))
         install = (int (*)(const char *, const char *, void *))kernel_dynlib_resolve(-1, handle, "Wudg3Xe3heE"); /* sceAppInstUtilAppInstallTitleDir */
+    *step = install ? "installation" : "installation av alla";
     rc = install ? install(TILE_ID, "/user/app/", NULL) : sceAppInstUtilAppInstallAll(NULL);
+    if (!rc) {
+        file_put(done, TILE_ID, strlen(TILE_ID));
+        if (!stat("/user/app/" OLD_TILE_ID, &st)) sceAppInstUtilAppUnInstall(OLD_TILE_ID);
+    }
     sceAppInstUtilTerminate();
-    if (!rc) file_put(done, TILE_ID, strlen(TILE_ID));
     return rc;
 }
 #endif
+
+/* Returns 0 when the PS5 took the tile. */
+static int tile_put(int again) {
+    const char *step = "test";
+    int rc = 0;
+#ifndef HOST_TEST
+    rc = tile_setup(again, &step);
+#else
+    (void)again;
+#endif
+    pthread_mutex_lock(&mx);
+    if (rc) snprintf(tile, sizeof(tile), "Rutan under Media: fel 0x%08x (%s)", (unsigned)rc, step);
+    else snprintf(tile, sizeof(tile), "Rutan under Media: PS5 tog emot den (%s)", step);
+    pthread_mutex_unlock(&mx);
+    return rc;
+}
+
+static void own_address(char *out, size_t size) {
+    struct ifaddrs *all, *i;
+    snprintf(out, size, "PS5-IP");
+    if (getifaddrs(&all)) return;
+    for (i = all; i; i = i->ifa_next) {
+        if (!i->ifa_addr || i->ifa_addr->sa_family != AF_INET) continue;
+        uint32_t ip = ntohl(((struct sockaddr_in *)(void *)i->ifa_addr)->sin_addr.s_addr);
+        if (ip >> 24 == 0 || ip >> 24 == 127) continue;
+        snprintf(out, size, "%u.%u.%u.%u", ip >> 24, ip >> 16 & 255, ip >> 8 & 255, ip & 255);
+        break;
+    }
+    freeifaddrs(all);
+}
+
+/* After the port is open: say where the page is, open it, put the tile in. */
+static void *setup_thread(void *arg) {
+    char ip[32];
+    (void)arg;
+    own_address(ip, sizeof(ip));
+    notify("VIREE Apps | klar: http://%s:%d", ip, WEB_PORT);
+#ifndef HOST_TEST
+    int user = 256, rc;
+    if ((rc = sceUserServiceInitialize(&user))) klog_printf("VIREE Apps: sceUserServiceInitialize 0x%08x\n", (unsigned)rc);
+    if ((rc = sceSystemServiceLaunchWebBrowser("http://127.0.0.1:4207/", NULL)))
+        notify("VIREE Apps | webbläsaren öppnades inte (0x%08x). Öppna http://%s:%d på mobilen.", (unsigned)rc, ip, WEB_PORT);
+#endif
+    if (tile_put(0)) notify("VIREE Apps | %s", tile);
+    return NULL;
+}
 
 /* --- Payload Manager --- */
 
@@ -307,7 +368,9 @@ static void *job_thread(void *arg) {
     struct job j = *(struct job *)arg;
     char text[200] = "";
     free(arg);
-    if (j.kind == 'l') {
+    if (j.kind == 't') {
+        snprintf(text, sizeof(text), "%s", tile_put(1) ? "Rutan kunde inte läggas in" : "Klart. Titta under Media på hemskärmen.");
+    } else if (j.kind == 'l') {
         static char buf[8192];
         char path[560], enc[400];
         say(j.a, "Startar …");
@@ -372,7 +435,7 @@ static void reply_state(int fd) {
     char out[4096];
     size_t n;
     pthread_mutex_lock(&mx);
-    n = (size_t)snprintf(out, sizeof(out), "{\"busy\":%s,\"summary\":\"%s\",\"apps\":[", busy ? "true" : "false", summary);
+    n = (size_t)snprintf(out, sizeof(out), "{\"busy\":%s,\"summary\":\"%s\",\"tile\":\"%s\",\"apps\":[", busy ? "true" : "false", summary, tile);
     for (size_t i = 0; i < APPS; i++)
         n += (size_t)snprintf(out + n, sizeof(out) - n, "%s{\"id\":\"%s\",\"name\":\"%s\",\"have\":\"%s\",\"latest\":\"%s\",\"update\":%s,\"say\":\"%s\"}",
                               i ? "," : "", apps[i].id, apps[i].name, apps[i].have, apps[i].latest, apps[i].update ? "true" : "false", apps[i].say);
@@ -405,6 +468,7 @@ static int handle(int fd, const struct sockaddr_in *peer) {
         int rc = -2;
         if (!strncmp(req, "POST /api/update ", 17)) rc = job_start('u', NULL);
         else if (!strncmp(req, "POST /api/check ", 16)) rc = job_start('c', NULL);
+        else if (!strncmp(req, "POST /api/tile ", 15)) rc = job_start('t', NULL);
         else for (size_t i = 0; i < APPS; i++) {
             char line[96];
             int k = snprintf(line, sizeof(line), "POST /api/launch/%s ", apps[i].id);
@@ -448,12 +512,8 @@ int main(void) {
 #endif
     int ls = listen_web();
     if (ls < 0) { notify("VIREE Apps | port %d är upptagen", WEB_PORT); return 1; }
-#ifndef HOST_TEST
-    int rc = tile_setup();
-    if (rc) notify("VIREE Apps | rutan under Media kunde inte läggas in (0x%08x). Öppna port %d i en webbläsare.", (unsigned)rc, WEB_PORT);
-    else
-#endif
-    notify("VIREE Apps | klar, finns under Media");
+    pthread_t th;
+    if (!pthread_create(&th, NULL, setup_thread, NULL)) pthread_detach(th);
     for (;;) {
         struct sockaddr_in peer;
         socklen_t len = sizeof(peer);

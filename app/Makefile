@@ -5,5 +5,5 @@ endif
 include $(PS5_PAYLOAD_SDK)/toolchain/prospero.mk
 
 VIREE_Apps.elf: main.c page.html icon0.png
-	$(CC) -Os -Wall -Wextra -Werror -o $@ main.c -lSceAppInstUtil
+	$(CC) -Os -Wall -Wextra -Werror -o $@ main.c -lSceUserService -lSceSystemService -lSceAppInstUtil
 	$(STRIP) --strip-unneeded $@
